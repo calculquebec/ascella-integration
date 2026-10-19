@@ -1,0 +1,78 @@
+sequenceDiagram
+    actor user as CQ user
+    Note over user: Connected to Login Node via SSH
+    participant script as Perceval Python Script
+    user->>script: Writes: communication_layer = QuandelaCommunicationLayer(name="sim:ascella")
+    Note over user,script: No other parameters are needed, simplifying<br>the submission process for the user
+
+    user ->> Slurm: Submits batch script
+    Slurm ->> PROLOG: triggers
+    activate PROLOG
+    participant server as Perceval Server
+    PROLOG ->>+server: POST /api/auth/tokens with <br> JSON body {"duration": 3600, "label": "username"}
+    server -->>-PROLOG: 200 OK with JSON body <br> {"duration": 3600, "token": "_T_eyjhbjhbjhasvj", "token_id": "1234567890"}
+    participant sdk as Perceval Runtime
+    Note over sdk: High-level simplification of Perceval internals,<br>including communication layers, RPC handlers,<br>and execution management classes.
+    PROLOG ->> sdk: perceval.RemoteConfig()
+    participant RC as RemoteConfig
+    PROLOG ->> RC: set_token(token)
+    PROLOG ->> RC: set_url("https://api.quandela.calculquebec.com")
+    PROLOG ->> RC: save()
+    Note right of PROLOG: The token and the url are saved in a configuration file.
+    Note over PROLOG: Retain token_id for epilog cleanup
+    deactivate PROLOG
+
+
+    participant CN as Compute Node
+    Slurm ->> CN: Triggers job execution
+    activate CN
+    CN ->> script: Runs Python script
+    activate script
+
+    script ->> sdk: communication_layer =<br>QuandelaCommunicationLayer(name="sim:ascella")
+    sdk ->> RC: Resolve token and URL
+    Note right of RC: New Python process loads<br>the saved configuration
+    RC -->> sdk: Token and URL
+    sdk -->> script: communication_layer
+
+    script ->> sdk: computer = RemoteComputer(communication_layer)
+    sdk -->> script: computer
+
+    script ->> sdk: experiment = Experiment(circuit)
+    script ->> sdk: experiment.with_input(input_state)
+    script ->> sdk: factory = ExecutionFactory(computer, experiment,<br>max_shots_per_call=10000)
+
+    script ->> sdk: computer.start()
+    script ->> sdk: execution = factory.sample_count.execute_async(10000)
+    sdk -->> script: Execution handle
+
+    Note over sdk,server: Asynchronous execution through<br> the communication layer
+    sdk ->> server: Submit computation payload<br>with token authentication
+    server -->> sdk: Remote job identifier
+
+    loop Until execution completes
+        script ->> sdk: execution.is_complete
+        sdk ->> server: Query remote job status
+        server -->> sdk: Job status
+        sdk -->> script: Completion status
+    end
+
+    script ->> sdk: execution.get_results()
+    sdk ->> server: Retrieve remote results
+    server -->> sdk: Results
+    sdk -->> script: Perceval results
+
+    script ->> sdk: computer.stop()
+    script -->> CN: Script exits
+    deactivate script
+    CN -->> Slurm: Job ends
+    deactivate CN
+
+    participant EPILOG
+    Slurm ->> EPILOG: triggers
+    activate EPILOG
+    EPILOG ->> server: DELETE /api/auth/tokens/{token_id}
+    server -->> EPILOG: 200 OK : Revocation successful
+    deactivate EPILOG
+
+

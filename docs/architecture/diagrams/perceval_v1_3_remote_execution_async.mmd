@@ -1,0 +1,159 @@
+%% Perceval v1.3.0 NEW workflow, traced against the release tag.
+%% https://github.com/Quandela/Perceval/tree/v1.3.0
+%% This is a subsystem sequence diagram. The Perceval runtime lifeline groups
+%% QuandelaCommunicationLayer, RemoteComputer, Experiment, ExecutionFactory,
+%% Computation, Execution and _RemoteGetter. Qualified messages name the owner.
+%% Main success path: one computation, no iterations or local mitigations.
+%% Setup and submission use fresh platform metadata, so timed refreshes are omitted.
+%% sim:belenos is illustrative, not a live availability claim.
+%% A process environment already containing PCVL_CLOUD_TOKEN is assumed.
+%% RemoteConfig does not automatically load .env files.
+%% Source files under perceval/:
+%% providers/quandela/quandela_communication_layer.py
+%% providers/quandela/rpc_handler.py and remote_config.py
+%% providers/abstract_config.py and rpc_based_communication_layer.py
+%% runtime/remote_computer.py and abstract_computer.py
+%% runtime/execution_factory.py, computation.py, execution.py
+%% runtime/payload_generator.py and payload_updater.py
+sequenceDiagram
+    autonumber
+    actor user as CQ user
+    participant sdk as Perceval runtime
+    participant rpc as RPCHandler
+    participant config as RemoteConfig
+    participant cloud as Quandela Cloud
+
+    user->>sdk: communication = QuandelaCommunicationLayer(name="sim:belenos")
+    activate sdk
+    Note over sdk: token, url and proxies default to None
+    sdk->>rpc: RPCHandler(name, url, token, proxies)
+    activate rpc
+    rpc->>config: remote = RemoteConfig()
+    config-->>rpc: remote configuration object
+
+    opt token argument is None
+        rpc->>config: get_token()
+        activate config
+        alt Class cache contains a nonempty token
+            config->>config: Read cached token
+        else No cached token
+            config->>config: os.getenv(RemoteConfig._token_env_var)
+            Note right of config: Default variable is PCVL_CLOUD_TOKEN, already set before this flow
+            opt Environment token is missing or empty
+                config->>config: PersistentData.load_config(), read remote.token
+            end
+            config->>config: Cache resolved token
+        end
+        config-->>rpc: token, or empty string if unresolved
+        deactivate config
+    end
+    Note over rpc: A missing or empty token raises ConnectionError and stops construction
+
+    opt url argument is None
+        rpc->>config: get_url()
+        config->>config: Use cached URL, otherwise saved remote.url
+        config-->>rpc: Resolved URL or https://api.cloud.quandela.com
+    end
+    opt proxies argument is None
+        rpc->>config: get_proxies()
+        config->>config: Use cached proxies, otherwise saved remote.proxies
+        config-->>rpc: Proxy mapping or empty dictionary
+    end
+
+    rpc->>rpc: Store name, URL, token, proxies and Authorization: Bearer token
+    rpc-->>sdk: rpc handler
+    deactivate rpc
+    sdk->>sdk: RPCBasedCommunicationLayer.__init__(rpc), initialize cache and call fetch_data()
+    sdk->>rpc: fetch_platform_details()
+    activate rpc
+    rpc->>cloud: GET /api/platforms/{quote_plus(name)}/processor
+    cloud-->>rpc: Platform details or HTTP error
+    opt HTTPError or specs lacks architecture
+        rpc->>cloud: GET /api/platform/{quote_plus(name)}
+        cloud-->>rpc: Platform details
+    end
+    rpc-->>sdk: Platform details
+    deactivate rpc
+    sdk->>sdk: Store deserialized specs, performance, status and fetch time
+    sdk-->>user: communication
+    deactivate sdk
+
+    user->>sdk: computer = RemoteComputer(communication)
+    sdk->>sdk: AComputer.__init__(), initialize parameters and mitigation settings
+    sdk->>sdk: Register communication.get_commands(), read get_specs() and get_performances()
+    Note over sdk: Fresh platform details are reused, later refreshes are limited to a minimum 5-second interval
+    sdk-->>user: computer
+
+    user->>sdk: experiment = Experiment(pcvl.BS())
+    sdk-->>user: experiment
+    user->>sdk: experiment.with_input(pcvl.BasicState([1, 1]))
+    sdk-->>user: None
+    user->>sdk: experiment.min_detected_photons_filter(1)
+    sdk-->>user: None
+
+    user->>sdk: factory = ExecutionFactory(computer, experiment, max_shots_per_call=500000)
+    sdk->>sdk: Store computer and experiment, require a positive remote shot limit
+    sdk-->>user: factory
+
+    user->>sdk: execution = factory.sample_count
+    activate sdk
+    sdk->>sdk: factory.build_computation("sample_count")
+    sdk->>sdk: computer.get_command("sample_count")
+    sdk->>sdk: Computation(command, experiment), add max_shots = 500000
+    sdk->>sdk: factory.build_execution(computation)
+    sdk->>sdk: Execution(computation, computer), deep-copy computation and initialize status/getters
+    Note over sdk: Computation describes the request, Execution controls its run
+    sdk-->>user: New unsent execution
+    deactivate sdk
+
+    user->>sdk: computer.start()
+    sdk->>sdk: communication.start_session(), default no-op for stateless Quandela
+    sdk-->>user: None
+
+    user->>sdk: execution.execute_async(max_samples=10000)
+    activate sdk
+    sdk->>sdk: Reject an already-launched execution, then mark run started
+    sdk->>sdk: execution._transmit_args(), computation.add_params(max_samples=10000)
+    sdk->>sdk: computer.execute_async(computation), validate command and expand computations
+    sdk->>sdk: Snapshot imperfections and local mitigations, execute each sub-computation asynchronously
+    Note over sdk: This path has one sub-computation, local mitigation can create several cloud jobs
+    sdk->>sdk: computer.validate_single(), check experiment constraints and sample/shot limits
+    sdk->>sdk: computer._execute_command_async(), prepare_payload(computation)
+    sdk->>sdk: PayloadGenerator.from_computation(), include computation and computer configuration
+
+    sdk->>sdk: computer._take_resource(), communication.get_availability()
+    sdk->>rpc: get_job_availability()
+    rpc->>cloud: GET /api/jobs/availability
+    cloud-->>rpc: max_jobs_in_queue and num_jobs_in_queue
+    rpc-->>sdk: Availability response
+    sdk->>sdk: Calculate free queue slots
+    loop While no free queue slot
+        sdk->>sdk: Wait 1 second
+        sdk->>rpc: get_job_availability()
+        rpc->>cloud: GET /api/jobs/availability
+        cloud-->>rpc: Updated queue counts
+        rpc-->>sdk: Availability response
+        sdk->>sdk: Recalculate free queue slots
+    end
+
+    sdk->>sdk: communication.send(payload), add command, max_shots and max_samples
+    alt Platform specs contains commands
+        sdk->>sdk: Serialize computation and other structured payload fields
+    else Worker supports only payload format v1
+        sdk->>sdk: PayloadUpdater.update_payload(..., target_payload_version=1)
+    end
+    sdk->>sdk: Generate global metadata, platform_name, job_name and job_group_name
+    sdk->>rpc: create_job(serialize(cloud_data))
+    activate rpc
+    rpc->>cloud: POST /api/job with JSON request and Bearer authorization
+    cloud-->>rpc: HTTP 200 with job_id
+    rpc->>rpc: Validate response and extract job_id
+    rpc-->>sdk: job_id
+    deactivate rpc
+
+    sdk->>sdk: Construct _RemoteGetter(communication, job_id)
+    sdk->>sdk: Store getters, imperfections, mitigations and a copy of computer parameters in Execution
+    sdk-->>user: Same Execution object
+    deactivate sdk
+    Note over user,cloud: execute_async can wait for queue capacity and submission HTTP responses, without waiting for completion
+    Note over user,sdk: Keep the computer started until the execution finishes, monitoring and results are beyond this submission flow
