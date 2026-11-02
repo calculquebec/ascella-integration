@@ -30,7 +30,7 @@ sequenceDiagram
     sdk ->> sdk: Reads token from PCVL_CLOUD_TOKEN, use supplied URL
     sdk -->> script: communication_layer
 
-    rect rgb(245, 245, 245)
+    rect rgba(245, 245, 245, 0.2)
         Note over script,server: Remote computation, internal details omitted
         script ->> sdk: Launches remote experiment
         sdk ->> server: Authenticated API exchanges
@@ -40,13 +40,13 @@ sequenceDiagram
     
     script -->> slurmd: Script exits
     deactivate script
-    slurmd -->> slurmctld: Job ends
 
     participant EPILOG
     slurmd ->> EPILOG: Triggers
     activate EPILOG
     EPILOG ->> server: DELETE /api/auth/tokens/{token_id}
     server -->> EPILOG: 200 OK : Revocation successful
-    deactivate EPILOG
     EPILOG -->> slurmd: EPILOG ends
+    deactivate EPILOG
+    slurmd -->> slurmctld: Job ends
     deactivate slurmd
