@@ -152,6 +152,26 @@ class JobStatusResponse(BaseModel):
     status_message: str | None = None
 
 
+class JobResultResponse(BaseModel):
+    """Represent a completed Perceval job result.
+
+    Attributes:
+        duration: Completed job duration in seconds.
+        intermediate_results: Optional serialized intermediate results.
+        job_id: Identifier of the completed job.
+        results: JSON string containing serialized Perceval result data.
+        results_type: Perceval command that produced the result.
+        shots: Number of shots represented by the result.
+    """
+
+    duration: int
+    intermediate_results: list[str] | None = None
+    job_id: str
+    results: str
+    results_type: str
+    shots: int
+
+
 app: FastAPI = FastAPI(
     title="Perceval Server Mock",
     version="1.0.0",
@@ -168,6 +188,10 @@ _SERIALIZED_ASCELLA_ARCHITECTURE = (
     ":PCVL:Experiment:ChY6UENWTDpCYXNpY1N0YXRlOnwxLDE+EgpFeHBlcmltZW50"
     "IhE6UENWTDpQb3N0U2VsZWN0OkACSjsQAmI3EgkJGC1EVPsh+T8aCQkAAAAAAAAA"
     "ACIJCQAAAAAAAAAAKgkJAAAAAAAAAAAyCQkAAAAAAAAAAFD///9/"
+)
+_SERIALIZED_SAMPLE_COUNT_RESULT = (
+    '{"results":":PCVL:zip:eJyzCnAO87FyCnbOL80rsaquMdQxtLM1NDCoBQBkcQeQ",'
+    '"physical_perf":1.0,"logical_perf":1.0}'
 )
 _PLATFORM_SPECS: dict[str, Any] = {
     "architecture": _SERIALIZED_ASCELLA_ARCHITECTURE,
@@ -372,6 +396,46 @@ async def get_job_status(
         progress=1.0,
         start_time=creation_datetime,
         status="completed",
+    )
+
+
+@app.get(
+    "/api/job/result/{job_id}",
+    response_model=JobResultResponse,
+    deprecated=True,
+)
+@app.get(
+    "/api/jobs/{job_id}/result",
+    response_model=JobResultResponse,
+)
+async def get_job_result(
+    job_id: str,
+    _bearer_token: Annotated[str, Security(_require_bearer)],
+) -> JobResultResponse:
+    """Return a deterministic serialized result for a known mock job.
+
+    Args:
+        job_id: Identifier returned by the job creation endpoint.
+        _bearer_token: Validated Bearer credential.
+
+    Returns:
+        A serialized sample-count result for the completed job.
+
+    Raises:
+        HTTPException: If the job identifier is unknown.
+    """
+    if job_id not in _jobs:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found",
+        )
+
+    return JobResultResponse(
+        duration=0,
+        job_id=job_id,
+        results=_SERIALIZED_SAMPLE_COUNT_RESULT,
+        results_type="sample_count",
+        shots=100,
     )
 
 

@@ -1,5 +1,6 @@
 """Endpoint tests for the in-memory Perceval Server mock."""
 
+import json
 from collections.abc import Iterator
 from threading import Thread
 from time import monotonic, sleep
@@ -7,11 +8,13 @@ from uuid import UUID
 
 import pytest
 import uvicorn
+import perceval as pcvl
 from fastapi.testclient import TestClient
 from perceval.providers.quandela.quandela_communication_layer import (
     QuandelaCommunicationLayer,
 )
 from perceval.providers.quandela.remote_config import RemoteConfig
+from perceval.serialization import deserialize
 
 import main as mock_server
 
@@ -86,6 +89,8 @@ def live_server_url() -> Iterator[str]:
         ("GET", "/api/platform/sim%3Aascella", None),
         ("POST", "/api/job", {}),
         ("GET", "/api/job/status/unknown", None),
+        ("GET", "/api/job/result/unknown", None),
+        ("GET", "/api/jobs/unknown/result", None),
     ],
 )
 def test_endpoints_require_bearer_authentication(
@@ -261,6 +266,42 @@ def test_quandela_communication_layer_instantiation(
         RemoteConfig.clear_cache()
 
 
+def test_remote_execution_result(
+    live_server_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Complete a real remote execution through result deserialization."""
+    monkeypatch.setenv("PCVL_CLOUD_TOKEN", "integration-test")
+    RemoteConfig.clear_cache()
+
+    try:
+        communication_layer = QuandelaCommunicationLayer(
+            "sim:ascella",
+            url=live_server_url,
+        )
+        computer = pcvl.RemoteComputer(communication_layer)
+        experiment = pcvl.Experiment(pcvl.BS())
+        experiment.with_input(pcvl.BasicState([1, 1]))
+        experiment.min_detected_photons_filter(1)
+        execution = pcvl.ExecutionFactory(
+            computer,
+            experiment,
+            max_shots_per_call=100,
+        ).sample_count
+
+        execution.execute_async(max_samples=100)
+        assert execution.is_complete
+
+        result = execution.get_results()
+        assert isinstance(result["results"], pcvl.BSCount)
+        assert result["results"][pcvl.BasicState([1, 1])] == 100
+        assert result["physical_perf"] == 1.0
+        assert result["logical_perf"] == 1.0
+        assert result["global_perf"] == 1.0
+    finally:
+        RemoteConfig.clear_cache()
+
+
 def test_job_submission_and_status(client: TestClient) -> None:
     """Submit a representative job and observe immediate completion."""
     created = client.post(
@@ -296,18 +337,52 @@ def test_job_submission_and_status(client: TestClient) -> None:
     assert job_status["start_time"] == job_status["creation_datetime"]
 
 
-def test_unknown_and_unsupported_routes(client: TestClient) -> None:
-    """Return not found for unknown jobs and unimplemented operations."""
+def test_job_result_retrieval(client: TestClient) -> None:
+    """Return a deserializable sample-count result through both routes."""
+    created = client.post(
+        "/api/job",
+        headers=AUTH_HEADERS,
+        json={"payload": {"command": "sample_count", "max_samples": 100}},
+    )
+    job_id = created.json()["job_id"]
+
+    for path in (
+        f"/api/job/result/{job_id}",
+        f"/api/jobs/{job_id}/result",
+    ):
+        response = client.get(path, headers=AUTH_HEADERS)
+
+        assert response.status_code == 200
+        job_result = response.json()
+        assert job_result["job_id"] == job_id
+        assert job_result["duration"] == 0
+        assert job_result["results_type"] == "sample_count"
+        assert job_result["shots"] == 100
+
+        result = deserialize(json.loads(job_result["results"]), strict=False)
+        assert isinstance(result["results"], pcvl.BSCount)
+        assert result["results"][pcvl.BasicState([1, 1])] == 100
+        assert result["physical_perf"] == 1.0
+        assert result["logical_perf"] == 1.0
+
+
+def test_unknown_and_disabled_routes(client: TestClient) -> None:
+    """Return not found for unknown jobs and disabled documentation."""
     unknown_job = client.get(
         "/api/job/status/unknown",
         headers=AUTH_HEADERS,
     )
-    unsupported_result = client.get(
+    unknown_legacy_result = client.get(
         "/api/job/result/unknown",
+        headers=AUTH_HEADERS,
+    )
+    unknown_modern_result = client.get(
+        "/api/jobs/unknown/result",
         headers=AUTH_HEADERS,
     )
     disabled_openapi = client.get("/openapi.json")
 
     assert unknown_job.status_code == 404
-    assert unsupported_result.status_code == 404
+    assert unknown_legacy_result.status_code == 404
+    assert unknown_modern_result.status_code == 404
     assert disabled_openapi.status_code == 404
