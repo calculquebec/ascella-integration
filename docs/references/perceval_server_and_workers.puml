@@ -1,0 +1,82 @@
+@startuml
+
+actor User as usr
+
+participant "Perceval Server" as srv
+
+entity "qpu:ascella" as qpu
+entity "sim:ascella" as sim
+entity "sim:gpu" as sim
+
+== Auth ==
+usr -> srv : create token
+usr <-- srv : bearer token
+
+
+==  Platform Init ==
+sim -> srv : Register (name + specs)
+qpu -> srv : Register (name + specs)
+group Each hour
+qpu -> qpu : Optimization
+qpu -> srv : Update specs
+end
+
+== Remote Processing ==
+usr -> srv : Instanciate RemoteComputer
+note left
+""# python ""
+import perceval as pcvl
+experiment = pcvl.Experiment(BS())
+experiment.with_input(pcvl.BasicState("|1,1>"))
+experiment.min_detected_photons_filter(1)
+
+comlayer = pcvl.QuandelaCommunicationLayer("qpu:ascella", perceval_server_url)
+processor = pcvl.RemoteComputer(comlayer)
+end note
+usr <-- srv : RemoteProcessor specs
+
+usr -> srv : Create Job for "qpu:ascella"
+activate srv
+note left
+""# python ""
+factory = ExecutionFactory(computer, experiment, max_shots_per_call=10_000)
+remote_execution = factory.sample_count.execute_async(nsamples)
+
+end note
+usr <-- srv : OK
+deactivate srv
+
+sim -> srv : Fetch job for "sim:ascella"
+activate sim
+sim <-- srv : No job found
+deactivate sim
+
+qpu -> srv : Fetch job for "qpu:ascella"
+activate qpu
+qpu <-- srv : Job data
+qpu -> srv : Job progress (+ intermediate result)
+qpu <-- srv : token
+
+group Cancellation
+usr -> srv : Cancel job
+usr <-- srv : ok
+qpu -> srv : Job progress (+ intermediate result)
+qpu <-- srv : Cancel requested
+end group
+
+usr -> srv: Job status ?
+usr <-- srv : job progress
+qpu -> srv : Job results
+deactivate  sim
+
+usr -> srv: Job status ?
+usr <-- srv : job completed
+
+usr -> srv: Job results
+note left
+""# python ""
+results = remote_execution.get_results()
+end note
+usr <-- srv : job results
+
+@enduml
