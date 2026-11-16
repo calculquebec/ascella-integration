@@ -54,6 +54,16 @@ class DefaultResponse(BaseModel):
     message: str
 
 
+class HealthResponse(BaseModel):
+    """Represent the health of the mock server.
+
+    Attributes:
+        status: Static readiness status for container health checks.
+    """
+
+    status: str
+
+
 class JobAvailabilityResponse(BaseModel):
     """Represent the number of occupied and permitted queue slots.
 
@@ -231,6 +241,12 @@ async def _require_bearer(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return credentials.credentials
+
+
+@app.get("/health", response_model=HealthResponse)
+async def get_health() -> HealthResponse:
+    """Report that the mock server is ready to accept requests."""
+    return HealthResponse(status="ok")
 
 
 @app.post("/api/auth/tokens", response_model=GenerateTokenResponse)

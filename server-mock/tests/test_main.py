@@ -122,6 +122,14 @@ def test_malformed_authentication_and_token_validation(client: TestClient) -> No
     assert invalid_request.status_code == 422
 
 
+def test_health_does_not_require_authentication(client: TestClient) -> None:
+    """Expose a stable readiness response for container health checks."""
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_token_creation_and_revocation(client: TestClient) -> None:
     """Create a token, revoke it, and reject a second revocation."""
     created = client.post(
